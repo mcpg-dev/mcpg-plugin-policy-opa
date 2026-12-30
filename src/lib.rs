@@ -235,7 +235,7 @@ impl OpaPolicyPlugin {
                         tracing::error!(
                             plugin_id = PLUGIN_ID,
                             error = %err,
-                            url = %remote.url,
+                            url = %client::host_of(&remote.url),
                             "opa policy: client init failed; refusing to register"
                         );
                         panic!("opa policy client init failed: {err}")

@@ -15,10 +15,25 @@
 use std::time::Duration;
 
 use mcpg_plugin_protocol::policy::PolicyDecision;
+use mcpg_plugin_protocol::redact::REDACTED;
 use reqwest::{Client as HttpClient, StatusCode};
 use serde::Deserialize;
 
 use crate::config::RemoteConfig;
+
+/// The scheme, host and port of `url`, for a log line: its path and its query
+/// can hold a secret. With an `@` behind the host, a password that is not
+/// encoded ended the authority, and the host is a part of the sign-in.
+pub(crate) fn host_of(url: &str) -> String {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return REDACTED.to_owned();
+    };
+    let behind = [Some(url.path()), url.query(), url.fragment()];
+    if behind.iter().flatten().any(|part| part.contains('@')) {
+        return REDACTED.to_owned();
+    }
+    url.origin().ascii_serialization()
+}
 
 /// Wrapper over `reqwest::Client` pinned to one OPA endpoint.
 pub(crate) struct OpaClient {
@@ -86,8 +101,11 @@ impl OpaClient {
         let resp = match tokio::time::timeout(self.timeout, send).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => {
+                // The reason goes to the caller: the address of the engine
+                // stays out of it.
+                let e = e.without_url();
                 tracing::warn!(
-                    url = %self.data_url,
+                    url = %host_of(&self.data_url),
                     error = %e,
                     "opa policy: HTTP error during evaluate"
                 );
@@ -98,7 +116,7 @@ impl OpaClient {
             }
             Err(_) => {
                 tracing::warn!(
-                    url = %self.data_url,
+                    url = %host_of(&self.data_url),
                     "opa policy: timeout"
                 );
                 return Err(Box::new(PolicyDecision::deny(
@@ -113,7 +131,7 @@ impl OpaClient {
         if !status.is_success() {
             let snippet = body.lines().next().unwrap_or("").trim();
             tracing::warn!(
-                url = %self.data_url,
+                url = %host_of(&self.data_url),
                 status = %status,
                 body = %snippet,
                 "opa policy: non-2xx response"
@@ -137,7 +155,7 @@ impl OpaClient {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(
-                    url = %self.data_url,
+                    url = %host_of(&self.data_url),
                     error = %e,
                     body_snippet = %body.chars().take(200).collect::<String>(),
                     "opa policy: response decode"
